@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.pyc
+
+# Logs
+logs/
+*.log
+
+# Output data
+output/
+*.csv
+*.json
+
+# Figures generated
+figures/
+*.png
+*.gif
+*.mp4
+
+# VS Code
+.vscode/
+
+# OS files
+.DS_Store
+Thumbs.db
