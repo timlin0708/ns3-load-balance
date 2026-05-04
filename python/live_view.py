@@ -11,8 +11,8 @@ def load_data(ue_path: Path, bs_path: Path):
     ue_df = pd.read_csv(ue_path)
     bs_df = pd.read_csv(bs_path)
 
-    required_ue_cols = {"time", "ueId", "x", "y", "z", "servingBs"}
-    required_bs_cols = {"time", "bsId", "x", "y", "z", "load"}
+    required_ue_cols = {"time", "ueId", "x", "y", "z", "servingCellId", "servingBsIndex"}
+    required_bs_cols = {"time", "bsIndex", "cellId", "x", "y", "z", "load"}
 
     if not required_ue_cols.issubset(ue_df.columns):
         missing = required_ue_cols - set(ue_df.columns)
@@ -23,7 +23,7 @@ def load_data(ue_path: Path, bs_path: Path):
         raise ValueError(f"bs_load.csv 缺少欄位: {missing}")
 
     ue_df = ue_df.sort_values(["time", "ueId"]).reset_index(drop=True)
-    bs_df = bs_df.sort_values(["time", "bsId"]).reset_index(drop=True)
+    bs_df = bs_df.sort_values(["time", "bsIndex"]).reset_index(drop=True)
 
     return ue_df, bs_df
 
@@ -93,16 +93,21 @@ def main():
     all_times, ue_frames, bs_frames = build_time_frames(ue_df, bs_df)
 
     first_t = all_times[0]
-    bs_init = bs_frames[first_t].sort_values("bsId")
-    bs_ids = bs_init["bsId"].tolist()
+    bs_init = bs_frames[first_t].sort_values("bsIndex")
+    bs_ids = bs_init["bsIndex"].tolist()
     bs_x = bs_init["x"].to_numpy()
     bs_y = bs_init["y"].to_numpy()
 
     ue_ids = sorted(ue_df["ueId"].unique().tolist())
-    max_bs_id = int(max(bs_df["bsId"].max(), ue_df["servingBs"].max()))
+
+    valid_serving_bs = ue_df[ue_df["servingBsIndex"] >= 0]["servingBsIndex"]
+    if len(valid_serving_bs) > 0:
+        max_bs_id = int(max(bs_df["bsIndex"].max(), valid_serving_bs.max()))
+    else:
+        max_bs_id = int(bs_df["bsIndex"].max())
+
     cmap = plt.cm.get_cmap("tab10", max_bs_id + 1)
 
-    # 預留底部空間放按鈕
     fig = plt.figure(figsize=(13, 7))
     gs = fig.add_gridspec(1, 2, width_ratios=[3, 2], left=0.06, right=0.98, top=0.90, bottom=0.18)
 
@@ -118,9 +123,9 @@ def main():
     ax_scene.set_ylabel("Y")
     ax_scene.grid(True, alpha=0.3)
 
-    bs_scatter = ax_scene.scatter(bs_x, bs_y, s=220, marker="^", label="Base Stations")
+    ax_scene.scatter(bs_x, bs_y, s=220, marker="^", label="Base Stations")
     for _, row in bs_init.iterrows():
-        ax_scene.text(row["x"] + 10, row["y"] + 10, f"BS{int(row['bsId'])}", fontsize=9)
+        ax_scene.text(row["x"] + 10, row["y"] + 10, f"BS{int(row['bsIndex'])}", fontsize=9)
 
     ue_scatter = ax_scene.scatter([], [], s=40)
 
@@ -144,7 +149,7 @@ def main():
     ax_load.set_xlabel("Base Station ID")
     ax_load.set_ylabel("Connected UE Count")
 
-    current_bs = bs_frames[first_t].sort_values("bsId")
+    current_bs = bs_frames[first_t].sort_values("bsIndex")
     loads0 = current_bs["load"].to_numpy()
     bars = ax_load.bar([f"BS{i}" for i in bs_ids], loads0)
     ax_load.set_ylim(0, max(5, int(bs_df["load"].max()) + 2))
@@ -153,21 +158,25 @@ def main():
         0.02, 0.98, "", transform=ax_load.transAxes, va="top", fontsize=10
     )
 
-    # 狀態控制
     state = {
         "frame_idx": 0,
         "paused": False,
     }
 
+    def get_color_for_bs(bs_index: int):
+        if bs_index < 0:
+            return "gray"
+        return cmap(bs_index)
+
     def draw_frame(frame_idx):
         t = all_times[frame_idx]
         ue_now = ue_frames[t].sort_values("ueId")
-        bs_now = bs_frames[t].sort_values("bsId")
+        bs_now = bs_frames[t].sort_values("bsIndex")
 
         x = ue_now["x"].to_numpy()
         y = ue_now["y"].to_numpy()
-        serving = ue_now["servingBs"].astype(int).to_numpy()
-        colors = [cmap(s) for s in serving]
+        serving = ue_now["servingBsIndex"].astype(int).to_numpy()
+        colors = [get_color_for_bs(s) for s in serving]
 
         ue_scatter.set_offsets(list(zip(x, y)))
         ue_scatter.set_color(colors)
@@ -179,7 +188,7 @@ def main():
         time_text.set_text(f"Time = {t:.1f} s")
         state_text.set_text("Paused" if state["paused"] else "Playing")
         load_text.set_text(
-            " | ".join([f"BS{int(bs)}={int(ld)}" for bs, ld in zip(bs_now["bsId"], loads)])
+            " | ".join([f"BS{int(bs)}={int(ld)}" for bs, ld in zip(bs_now["bsIndex"], loads)])
         )
 
         artists = [ue_scatter, time_text, state_text, load_text, *bars]
@@ -195,7 +204,7 @@ def main():
                     uid = int(row["ueId"])
                     trail_map[uid]["x"].append(row["x"])
                     trail_map[uid]["y"].append(row["y"])
-                    trail_map[uid]["serving"] = int(row["servingBs"])
+                    trail_map[uid]["serving"] = int(row["servingBsIndex"])
 
             for ue_id, line in trail_lines.items():
                 tx = trail_map[ue_id]["x"]
@@ -203,7 +212,7 @@ def main():
                 line.set_data(tx, ty)
                 serving_bs = trail_map[ue_id]["serving"]
                 if serving_bs is not None:
-                    line.set_color(cmap(serving_bs))
+                    line.set_color(get_color_for_bs(serving_bs))
                 artists.append(line)
 
         fig.canvas.draw_idle()
@@ -214,7 +223,6 @@ def main():
             state["frame_idx"] = (state["frame_idx"] + 1) % len(all_times)
         return draw_frame(state["frame_idx"])
 
-    # 按鈕區
     ax_prev = fig.add_axes([0.30, 0.05, 0.12, 0.07])
     ax_pause = fig.add_axes([0.44, 0.05, 0.12, 0.07])
     ax_next = fig.add_axes([0.58, 0.05, 0.12, 0.07])
@@ -262,7 +270,6 @@ def main():
     btn_pause.on_clicked(on_pause)
     btn_next.on_clicked(on_next)
 
-    # 鍵盤快捷鍵
     def on_key(event):
         if event.key == " ":
             on_pause(None)
